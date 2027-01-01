@@ -33,11 +33,11 @@ def frame(page):
     return box if box[2] - box[0] > 1 and box[3] - box[1] > 1 else m
 
 
-def render(page, scale, rot=0):
+def render(page, scale, rot=0, paper=(255, 255, 255, 255)):
     """Sahifani PIL rasmga aylantiradi; rot - xohlangan yakuniy burilish."""
     bitmap = page.render(scale=scale, rotation=(rot - page.get_rotation()) % 360,
                          force_bitmap_format=C.FPDFBitmap_BGRA, rev_byteorder=True,
-                         fill_color=(255, 255, 255, 255))
+                         fill_color=paper)
     img = Image.frombuffer("RGBA", (bitmap.width, bitmap.height), bytes(bitmap.buffer),
                            "raw", "RGBA", bitmap.stride, 1)
     bitmap.close()
@@ -140,19 +140,15 @@ def read_chars(page):
     return chars
 
 
-def _style(page, char):
-    tp = C.FPDFText_LoadPage(page)
-    try:
-        flags = ctypes.c_int()
-        n = C.FPDFText_GetFontInfo(tp, char.i, None, 0, flags)
-        buf = ctypes.create_string_buffer(max(n, 1))
-        C.FPDFText_GetFontInfo(tp, char.i, buf, n, flags)
-        name = buf.value.decode("utf-8", "replace")
-        weight = C.FPDFText_GetFontWeight(tp, char.i)
-        v = [ctypes.c_uint() for _ in range(4)]
-        C.FPDFText_GetFillColor(tp, char.i, *v)
-    finally:
-        C.FPDFText_ClosePage(tp)
+def _style(tp, i):
+    flags = ctypes.c_int()
+    n = C.FPDFText_GetFontInfo(tp, i, None, 0, flags)
+    buf = ctypes.create_string_buffer(max(n, 1))
+    C.FPDFText_GetFontInfo(tp, i, buf, n, flags)
+    name = buf.value.decode("utf-8", "replace")
+    weight = C.FPDFText_GetFontWeight(tp, i)
+    v = [ctypes.c_uint() for _ in range(4)]
+    C.FPDFText_GetFillColor(tp, i, *v)
     low = name.lower()
     if flags.value & 1 or any(s in low for s in ("courier", "mono", "consol")):
         family = "mono"
@@ -164,10 +160,28 @@ def _style(page, char):
         family = "sans"
     return {
         "family": family, "fontName": name.split("+")[-1],
-        "bold": weight >= 600 or "bold" in low,
+        # qalinlik soni ba'zan noto'g'ri bo'ladi, shrift nomi ishonchliroq
+        "bold": any(s in low for s in ("bold", "black", "heavy")) or (
+            weight >= 600 and not any(s in low for s in ("italic", "oblique", "regular", "roman", "light"))),
         "italic": bool(flags.value & 64) or "italic" in low or "oblique" in low,
         "color": "#%02x%02x%02x" % tuple(x.value & 255 for x in v[:3]),
     }
+
+
+def word_styles(page, words):
+    """read_words natijasiga shrift, rang va ko'rinmaslik belgisini qo'shadi."""
+    tp, seen = C.FPDFText_LoadPage(page), {}
+    try:
+        for w in words:
+            obj = C.FPDFText_GetTextObject(tp, w["i"])
+            key = _addr(obj)
+            if key not in seen:
+                seen[key] = {**_style(tp, w["i"]),
+                             "hidden": C.FPDFTextObj_GetTextRenderMode(obj) == C.FPDF_TEXTRENDERMODE_INVISIBLE}
+            w.update(seen[key])
+    finally:
+        C.FPDFText_ClosePage(tp)
+    return words
 
 
 def text_lines(page, chars):
@@ -209,7 +223,7 @@ def text_lines(page, chars):
         else:
             lines.append({**run, "runs": [run]})
 
-    out = []
+    out, tp = [], C.FPDFText_LoadPage(page)
     for line in lines:
         ink = [c for r in line["runs"] for c in r["ink"]]
         if not ink or line["size"] < 1:
@@ -222,7 +236,8 @@ def text_lines(page, chars):
             "size": round(main.size, 2), "width": line["u1"] - line["u0"],
             "box": [min(c.x0 for c in ink), min(c.y0 for c in ink),
                     max(c.x1 for c in ink), max(c.y1 for c in ink)],
-            **_style(page, main)})
+            **_style(tp, main.i)})
+    C.FPDFText_ClosePage(tp)
     return out
 
 
@@ -243,9 +258,10 @@ def read_words(page):
                 cur = None
         if cur is None:
             cur = {"t": "", "x0": ch.x0, "y0": ch.y0, "x1": ch.x1, "y1": ch.y1,
-                   "angle": round(ch.angle), "size": ch.size}
+                   "angle": round(ch.angle), "size": ch.size, "i": ch.i, "ox": ch.ox, "oy": ch.oy}
             words.append(cur)
         cur["t"] += ch.t
+        cur["last"] = ch.i
         cur["x0"], cur["y0"] = min(cur["x0"], ch.x0), min(cur["y0"], ch.y0)
         cur["x1"], cur["y1"] = max(cur["x1"], ch.x1), max(cur["y1"], ch.y1)
         last = ch
@@ -286,6 +302,8 @@ def add_text(pdf, page, e):
 
 def add_image(pdf, page, data, cx, cy, w, h, angle=0):
     left, _, _, top = frame(page)
+    if data[:4] == b"%PDF":
+        return add_piece(pdf, page, data, cx, cy, w, h, angle)
     image = pdfium.PdfImage.new(pdf)
     obj = image.raw
     if data[:3] == b"\xff\xd8\xff":
@@ -300,6 +318,24 @@ def add_image(pdf, page, data, cx, cy, w, h, angle=0):
     x, y = around(cx, cy, -w / 2, h / 2, angle)
     set_matrix(obj, (w * cos(a), -w * sin(a), h * sin(a), h * cos(a), left + x, top - y))
     page.insert_obj(image)
+
+
+def add_piece(pdf, page, data, cx, cy, w, h, angle):
+    """Boshqa sahifadan olingan qism: matni matnligicha, chiziqlari chiziqligicha qo'yiladi."""
+    left, _, _, top = frame(page)
+    src = pdfium.PdfDocument(data)
+    one = src[0]
+    l, b, r, t = frame(one)
+    one.close()
+    shared = C.FPDF_NewXObjectFromPage(pdf, src, 0)
+    obj = C.FPDF_NewFormObjectFromXObject(shared)
+    C.FPDF_CloseXObject(shared)
+    a = radians(angle)
+    x, y = around(cx, cy, -w / 2, h / 2, angle)
+    turn = (w / (r - l) * cos(a), -w / (r - l) * sin(a), h / (t - b) * sin(a), h / (t - b) * cos(a), left + x, top - y)
+    set_matrix(obj, turn)  # PDFium qismning chap pastki burchagini (0, 0) ga o'zi keltiradi
+    C.FPDFPage_InsertObject(page, obj)
+    src.close()
 
 
 def add_rect(page, x, y, w, h, color, multiply=False):
@@ -321,4 +357,4 @@ def add_hidden_words(pdf, page, words):
             along, across = across, along
         size = max(across * .95, 2)
         x, y = around((w["x0"] + w["x1"]) / 2, (w["y0"] + w["y1"]) / 2, -along / 2, across * .35, angle)
-        add_line(pdf, page, w["t"], x, y, angle, {"family": "sans", "size": size}, along, invisible=True)
+        add_line(pdf, page, w["t"] + " ", x, y, angle, {"family": "sans", "size": size}, along, invisible=True)

@@ -2,7 +2,7 @@
 import { loadPyodide } from "../vendor/pyodide/pyodide.mjs";
 
 const vendor = new URL("../vendor/", import.meta.url).href;
-const MODULES = ["geometry", "fonts", "page", "content", "redact", "scan", "tables", "sheets", "engine"];
+const MODULES = ["geometry", "fonts", "page", "content", "redact", "scan", "tables", "sheets", "word", "shrink", "engine"];
 let py, engine, wheels;
 const extras = {};
 
@@ -28,17 +28,22 @@ const ready = (async () => {
 
 const extra = (name, url) => (extras[name] ??= py.loadPackage(url ?? name, { messageCallback() {} }));
 
-async function needFonts(plan, subset) {
-  const missing = JSON.parse(engine.fonts_needed(plan)).filter((f) => !py.FS.analyzePath("/fonts/" + f).exists);
-  await Promise.all(missing.map(async (f) => {
+async function needFiles(names) {
+  await Promise.all(names.filter((f) => !py.FS.analyzePath("/fonts/" + f).exists).map(async (f) => {
     py.FS.writeFile("/fonts/" + f, new Uint8Array(await (await fetch(vendor + "fonts/" + f)).arrayBuffer()));
   }));
+}
+
+async function needFonts(plan, subset) {
+  await needFiles(JSON.parse(engine.fonts_needed(plan)));
   if (subset && engine.fonts_needed(plan) !== "[]") await extra("fonttools");
 }
 
 // Har bir buyruqdan oldin nima kerakligi
 const before = {
   render: (a) => needFonts(JSON.stringify([{ edits: JSON.parse(a[3] ?? "[]") }])),
+  lift: (a) => needFonts(JSON.stringify([{ edits: JSON.parse(a[2]) }]), true),
+  word_page: () => needFiles(["LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf"]),
   snip: (a) => needFonts(JSON.stringify([{ edits: JSON.parse(a[2]) }])),
   prepare: (a) => needFonts(a[0]),
   build: (a) => needFonts(a[0], true),

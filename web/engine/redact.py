@@ -117,12 +117,33 @@ def rearrange(pdf, index, edits, key=None):
     return page
 
 
-def boxes(doc, moves):
+def _rewritten(doc, edits):
+    """O'zgartirilgan satrlarning taxminiy o'rni: {barg: quti yoki None}."""
+    where = {}
+    for e in edits:
+        if e["type"] != "retext":
+            continue
+        where.update({n: None for n in e["objs"]})
+        old = [doc.leaves[n].box for n in e["objs"] if doc.leaves[n].box]
+        if old and e["text"].strip():
+            k = e["size"] / (e.get("osize") or e["size"])
+            x0, y0, x1, y1 = _union(old)
+            ox, oy = e.get("ox", e["x"]), e.get("oy", e["y"])
+            long = len(e["text"]) / max(len(e.get("orig") or e["text"]), 1)
+            wide, high = ((x1 - x0) * long, y1 - y0) if abs(e["angle"]) < 45 else (x1 - x0, (y1 - y0) * long)
+            x, y = e["x"] + (x0 - ox) * k, e["y"] + (y0 - oy) * k
+            where[e["objs"][0]] = (x, y, x + wide * k, y + high * k)
+    return where
+
+
+def boxes(doc, edits):
     """Ko'rinadigan barglarning hozirgi o'rni."""
+    moves, where = [e for e in edits if e["type"] == "move"], _rewritten(doc, edits)
     for n, leaf in enumerate(doc.leaves):
-        if leaf.box and not any(e.get("gone") and n in e["objs"] for e in moves):
+        box = where.get(n, leaf.box)
+        if box and not any(e.get("gone") and n in e["objs"] for e in moves):
             sx, sy, tx, ty = moved(moves, n)
-            x0, y0, x1, y1 = leaf.box
+            x0, y0, x1, y1 = box
             yield n, leaf, (x0 * sx + tx, y0 * sy + ty, x1 * sx + tx, y1 * sy + ty)
 
 
@@ -135,12 +156,12 @@ def pick(doc, edits, x, y, w, h):
     """Belgilangan joydagi narsalar. w, h nol bo'lsa (bosilsa) - shu joydagi jadval yoki abzas."""
     left, bottom, right, top = frame(doc.view)
     pw, ph = right - left, top - bottom
-    items = [(n, leaf, b) for n, leaf, b in boxes(doc, [e for e in edits if e["type"] == "move"])
+    items = [(n, leaf, b) for n, leaf, b in boxes(doc, edits)
              if b[2] > 0 and b[3] > 0 and b[0] < pw and b[1] < ph]
     # butun sahifa foni hech qachon tanlanmaydi
     back = [n for n, leaf, b in items if leaf.kind != "text" and b[2] - b[0] > .93 * pw and b[3] - b[1] > .93 * ph]
     image = any(doc.leaves[n].kind == "image" for n in back)
-    items = [i for i in items if i[0] not in back]
+    items = [i for i in items if i[0] not in back and not (image and i[1].hidden)]
     if not w and not h:
         area = _table_at(items, x, y) or _paragraph_at(items, x, y)
         if not area:
@@ -157,7 +178,11 @@ def pick(doc, edits, x, y, w, h):
     if not chosen:
         return {"objs": [], "image": image}
     b = _union([c[1] for c in chosen])
-    return {"objs": [c[0] for c in chosen], "box": [b[0], b[1], max(b[2] - b[0], 1), max(b[3] - b[1], 1)]}
+    objs = {c[0] for c in chosen}
+    for e in edits:
+        if e["type"] == "retext" and objs & set(e["objs"]):
+            objs |= set(e["objs"])
+    return {"objs": sorted(objs), "box": [b[0], b[1], max(b[2] - b[0], 1), max(b[3] - b[1], 1)]}
 
 
 def _grow(box, items, gx, gy):

@@ -108,13 +108,14 @@ def invert(m):
 
 
 class Leaf:
-    __slots__ = ("kind", "font", "codes", "gaps", "glyphs", "text", "box")
+    __slots__ = ("kind", "font", "codes", "gaps", "glyphs", "text", "box", "hidden")
 
     def __init__(self, kind):
         self.kind, self.font, self.codes, self.gaps = kind, None, [], []
         self.glyphs = {}   # belgi raqami -> (matritsa, quti)
         self.text = {}     # belgi raqami -> unicode
         self.box = None    # local koordinatalarda
+        self.hidden = False  # ko'rinmas matn (skaner ustidagi OCR qatlami)
 
 
 class Box:
@@ -224,6 +225,8 @@ class Content:
                     continue
                 n, g = map(int, label[2:].split("_"))
                 leaf = self.leaves[n]
+                if leaf.kind == "text":
+                    leaf.hidden = C.FPDFTextObj_GetTextRenderMode(obj) == C.FPDF_TEXTRENDERMODE_INVISIBLE
                 b = obj_bounds(obj, matrix)
                 if b:
                     b = (b[0] - left, top - b[3], b[2] - left, top - b[1])
@@ -253,7 +256,7 @@ class Content:
         keep None bo'lsa, hamma buyruqqa belgi qo'yiladi.
         """
         out, depth = [], 0
-        names = {}
+        names, used_images = {}, set()
         tlm = IDENT
         # fresh: True - o'rin buyruq bilan aniq berilgan, False - oldingi matndan keyin,
         # None - oldingi matn olib tashlangan. base - matn koordinatasidan sahifaga o'tish matritsasi.
@@ -317,6 +320,8 @@ class Content:
                     out.append(cut + b"\n/Zk%d_0 BMC\n" % n + (op if leaf.kind == "path" else raw) + b"\nEMC")
                 elif keep(n) is not False:
                     out.append(raw)
+                    if op == b"Do":
+                        used_images.add(args[0].decode("latin-1"))
                 elif leaf.kind == "path":
                     cut = raw.rstrip()
                     out.append(cut[:len(cut) - len(op)] + b" n")
@@ -366,9 +371,11 @@ class Content:
             fresh = False if how is True else None
         out += [b"Q"] * depth
         res = box.res
-        if names:
+        old = _get(box.res, "/XObject")
+        if names or (keep is not None and old):
+            # olib tashlangan rasm va shakllar fayl ichida ham qolmasin
             res = DictionaryObject(res)
-            forms = DictionaryObject(_get(box.res, "/XObject") or {})
+            forms = DictionaryObject({k: old.raw_get(k) for k in old or () if k in used_images})
             for name, ref in names.items():
                 forms[NameObject("/" + name)] = ref
             res[NameObject("/XObject")] = forms

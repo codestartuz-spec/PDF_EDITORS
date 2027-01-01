@@ -85,7 +85,7 @@ export function call(fn, args = [], { low = false, stale } = {}) {
 
 // ------------------------------------------------------------ hujjat holati
 
-export const state = { pages: [], selected: new Set(), current: 0, view: "pages", name: "hujjat", dirty: false };
+export const state = { pages: [], selected: new Set(), current: 0, view: "pages", name: "hujjat", dirty: false, locked: new Set() };
 const past = [], future = [];
 const listeners = new Set();
 export const onChange = (f) => listeners.add(f);
@@ -130,25 +130,39 @@ export function updatePage(id, change) {
 }
 
 export const plan = (pages = state.pages) =>
-  pages.map(({ doc, page, rot, crop, edits, words }) => ({ doc, page, rot, crop: crop ?? null, edits, ...(words ? { words } : {}) }));
+  pages.map(({ doc, page, rot, crop, edits, words, wrot }) => ({ doc, page, rot, crop: crop ?? null, edits, ...(words ? { words, wrot } : {}) }));
 
 // ------------------------------------------------------------ rasmlar (imzo, logotip)
 
-export const assets = new Map(); // id -> {url, w, h}
+export const assets = new Map(); // id -> {url, blob, w, h}; blob - ekranda ko'rinadigan rasm
+
+// Yadroda allaqachon bor narsaning ekrandagi rasmini qo'shadi
+export async function adopt(id, blob) {
+  const bitmap = await createImageBitmap(blob);
+  assets.set(id, { url: URL.createObjectURL(blob), blob, w: bitmap.width, h: bitmap.height });
+  bitmap.close();
+  return id;
+}
 
 export async function addAsset(blob) {
   const id = uid();
-  const bitmap = await createImageBitmap(blob);
   await call("add_asset", [id, new Uint8Array(await blob.arrayBuffer())]);
-  assets.set(id, { url: URL.createObjectURL(blob), w: bitmap.width, h: bitmap.height });
-  bitmap.close();
-  return id;
+  return adopt(id, blob);
+}
+
+export async function blankPage(near) {
+  const doc = uid(), res = JSON.parse(await call("open_blank", [doc, near?.w ?? 595, near?.h ?? 842]));
+  return { id: uid(), doc, page: 0, ...res.pages[0], rot: near?.rot ?? 0, crop: null, edits: [] };
 }
 
 // ------------------------------------------------------------ geometriya (geometry.py bilan bir xil)
 
 export function toLocal(x, y, rot, w, h) {
   return [[x, y], [y, h - x], [w - x, h - y], [w - y, x]][rot / 90];
+}
+
+export function toView(x, y, rot, w, h) {
+  return [[x, y], [h - y, x], [w - x, h - y], [y, w - x]][rot / 90];
 }
 
 export function around(cx, cy, dx, dy, angle) {

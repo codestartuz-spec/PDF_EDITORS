@@ -344,3 +344,163 @@ def test_form_xobject_and_shared_text_position():
     for hide in range(5):
         two = pixels(doc.save([(lambda n: n != hide, None), (lambda n: n == hide, (1, 0, 0, 1, 0, 0), False)]))
         assert np.abs(ref - two).max() < 60
+
+
+# ---------------------------------------------------------------- boshqa sahifaga ko'chirish
+
+def test_lift_table_to_another_page_keeps_text_and_gradients(excel):
+    got = pick(230, 300)
+    png, x, y, w, h = engine.lift("e", 0, "[]", json.dumps(got["objs"]), *got["box"], "piece")
+    assert np.allclose((x, y, w, h), got["box"], atol=2.5)
+    assert Image.open(io.BytesIO(png)).getchannel("A").getextrema()[0] == 0
+    gone = {"type": "move", "id": "m", **got, "x": x, "y": y, "w": w, "h": h, "gone": True}
+    put = {"type": "image", "id": "i", "src": "piece", "cx": x + w / 2, "cy": y + h / 2, "w": w, "h": h, "angle": 0}
+    engine.open_blank("blank", 842, 595)
+    data, r = build([page("e", 0, edits=[gone]), page("blank", 0, edits=[put])])
+    assert "Viloyat" not in r.pages[0].extract_text() and "Viloyat 12 HETK" in r.pages[1].extract_text()
+    assert "DINAMIKA" not in r.pages[1].extract_text()
+    a, b = pixels(excel), pixels(data, 1)
+    x0, y0, x1, y1 = (v * 2 for v in TABLE)
+    assert (np.abs(a[y0 - 4:y1 + 4, x0 - 4:x1 + 4] - b[y0 - 4:y1 + 4, x0 - 4:x1 + 4]).max(axis=2) > 40).mean() < .01
+    # burilgan holda
+    data, _ = build([page("blank", 0, edits=[{**put, "angle": 90}])])
+    assert (pixels(data)[..., 0] < 250).sum() > 1000
+
+
+def test_lifted_piece_has_no_other_or_erased_text(excel):
+    got = pick(230, 300)
+    l = line("e", 0, "Viloyat 3 HETK")
+    b = l["box"]
+    erase = {"type": "erase", "id": "x", "x": b[0] - 1, "y": b[1] - 1, "w": b[2] - b[0] + 2, "h": b[3] - b[1] + 2, "color": "#ffffff"}
+    engine.lift("e", 0, json.dumps([erase]), json.dumps(got["objs"]), *got["box"], "piece")
+    text = pypdf.PdfReader(io.BytesIO(engine.ASSETS["piece"])).pages[0].extract_text()
+    assert "Viloyat 4 HETK" in text and "Viloyat 3 HETK" not in text and "DINAMIKA" not in text
+
+
+def test_removed_image_leaves_the_file():
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    out = io.BytesIO()
+    c = canvas.Canvas(out, pagesize=(400, 400))
+    c.drawImage(ImageReader(Image.new("RGB", (50, 50), "red")), 20, 300, 50, 50)
+    c.drawImage(ImageReader(Image.new("RGB", (40, 40), "blue")), 200, 100, 50, 50)
+    c.save()
+    engine.open_pdf("p", out.getvalue())
+    _, r = build([page("p", 0, edits=[{"type": "erase", "id": "x", "x": 10, "y": 40, "w": 80, "h": 80, "color": "#ffffff"}])])
+    assert [i.image.size for i in r.pages[0].images] == [(40, 40)]
+
+
+def test_pick_follows_a_dragged_line(excel):
+    l = line("e", 0, "DINAMIKA")
+    e = {**l, "type": "retext", "id": "r", "orig": l["text"], "keepFont": True, "ox": l["x"], "oy": l["y"],
+         "osize": l["size"], "x": 600, "y": 520}
+    assert pick(610, 515, edits=[e])["objs"] == l["objs"]
+    assert pick((l["box"][0] + l["box"][2]) / 2, (l["box"][1] + l["box"][3]) / 2, edits=[e])["objs"] == []
+
+
+def test_snip_includes_overlays_and_turns():
+    e = {"type": "highlight", "id": "h", "x": 300, "y": 400, "w": 50, "h": 20, "color": "#ff0000"}
+    a = Image.open(io.BytesIO(engine.snip("a", 0, json.dumps([e]), 300, 400, 50, 20, "PNG", 90, True)))
+    assert a.height > a.width and a.getpixel((a.width // 2, a.height // 2)) == (255, 0, 0)
+    b = Image.open(io.BytesIO(engine.snip("a", 0, json.dumps([e]), 300, 400, 50, 20, "JPEG")))
+    assert b.format == "JPEG" and min(b.getpixel((20, 20))) > 250
+
+
+def test_dashed_table_with_bars_is_one_table(excel):
+    engine.prepare(json.dumps([page("e", 0)]))
+    tables = [b for b in json.loads(engine.extract(0)) if b["kind"] == "table"]
+    assert len(tables) == 1
+    got = cells(tables[0])
+    assert got[0] == ["Hudud nomi", "Jami soni", "Online", "Ulush"]
+    assert got[12] == ["Viloyat 12 HETK", "13525", "6995", "12"] and len(got) == 13
+
+
+# ---------------------------------------------------------------- Word, skaner va hajm
+
+def word_text(data):
+    import re
+    import zipfile
+    xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode()
+    return xml, [re.sub("<[^>]+>", "", p) for p in re.findall("<w:p>.*?</w:p>", xml)]
+
+
+def test_word_has_real_table_edits_and_styles():
+    engine.prepare(json.dumps([page("a", i) for i in range(3)]))
+    blocks = [json.loads(engine.extract(i, None, 300, f"k/{i}")) for i in range(3)]
+    cell = next(c for b in blocks[0] for row in b["rows"] for c in row if c["t"] == "Ручка шариковая")
+    engine.word_page("k/0", json.dumps([{"w": cell["w"], "t": "Қалам <yangi> & arzon"}]))
+    engine.word_page("k/1")
+    engine.word_page("k/2")
+    xml, lines = word_text(engine.word_file(json.dumps(["k/0", "k/1", "k/2"])))
+    assert xml.count("<w:tbl>") == 2 and xml.count("<w:sectPr>") == 3
+    assert "Қалам &lt;yangi&gt; &amp; arzon" in lines and "Ручка шариковая" not in xml
+    assert '<w:gridSpan w:val="4"/>' in xml and 'w:fill="D3D3D3"' in xml
+    assert any("MAXFIY-PAROL-7788 va oddiy matn" in l for l in lines)
+    from xml.dom import minidom
+    minidom.parseString(xml)
+    engine.word_page("k/0", "[]", True)
+    xml, _ = word_text(engine.word_file(json.dumps(["k/0"])))
+    assert "<w:tbl>" not in xml and xml.count("<wp:anchor") == 1
+
+
+def test_word_from_scan_words(scanned):
+    """OCR o'rniga asl sahifadagi so'zlar beriladi: o'lcham va jadval rasmdan topiladi."""
+    from page import read_words
+    flat = __import__("conftest").scan_pdf(0)
+    engine.open_pdf("s", flat)
+    engine.prepare(json.dumps([page("s", 0)]))
+    engine.page_png(0, 300, True)
+    k = 300 / 72
+    words = [{"t": w["t"], "c": 90, **{n: w[n] * k for n in ("x0", "y0", "x1", "y1")}} for w in read_words(engine.DOCS["a"]["pdf"][0])]
+    engine.extract(0, json.dumps(words), 300, "s/0")
+    engine.word_page("s/0")
+    xml, lines = word_text(engine.word_file('["s/0"]'))
+    assert "Hisob-faktura 125" in lines and xml.count("<w:tbl>") == 1 and "Arial" in xml
+    import re
+    sizes = [int(v) / 2 for v in re.findall(r'<w:sz w:val="(\d+)"/><w:szCs w:val="\d+"/></w:rPr><w:t', xml)]
+    assert 15 <= sizes[0] <= 17 and 9 <= sorted(sizes)[len(sizes) // 2] <= 11
+
+
+def test_improve_straightens_and_whitens(scanned):
+    import scan
+    engine.open_pdf("s", scanned)
+    got = json.loads(engine.improve("s", 0, "s2"))
+    assert abs(got["angle"] + 1.3) < .25
+    img = engine.DOCS["s2"]["pdf"][0].render(scale=2).to_pil().convert("RGB")
+    assert abs(scan.skew(img)) < .2
+    a = np.asarray(img)
+    assert (a.min(axis=2) > 250).mean() > .85 and a.min() < 40
+
+
+def test_ocr_layer_follows_rotation_and_skips_erased(scanned):
+    engine.open_pdf("s", scanned)
+    words = [{"t": "salom", "x0": 50, "y0": 60, "x1": 100, "y1": 75}, {"t": "maxfiy", "x0": 200, "y0": 300, "x1": 260, "y1": 315}]
+    erase = {"type": "erase", "id": "e", "x": 190, "y": 290, "w": 90, "h": 40, "color": "#ffffff"}
+    data, r = build([page("s", 0, 90, [erase], words=words, wrot=0, crop=[20, 20, 400, 500])])
+    text = r.pages[0].extract_text()
+    assert "salom" in text and "maxfiy" not in text
+    from page import read_words
+    w = read_words(pdfium.PdfDocument(data)[0])[0]
+    assert abs(w["x0"] - 30) < 3 and abs(w["y0"] - 42) < 6
+
+
+def test_ocr_words_stay_apart(scanned):
+    """So'zlar orasi tor bo'lsa ham qidiruvda bo'sh joy saqlanadi."""
+    engine.open_pdf("s", scanned)
+    words = [{"t": "KAFOLAT", "x0": 50, "y0": 60, "x1": 110, "y1": 76}, {"t": "XATI", "x0": 112, "y0": 60, "x1": 145, "y1": 76}]
+    data, _ = build([page("s", 0, words=words, wrot=0)])
+    assert pdfium.PdfDocument(data)[0].get_textpage().search("KAFOLAT XATI").get_next()
+
+
+def test_shrink_keeps_text_and_look(excel):
+    noisy = Image.fromarray(np.random.default_rng(2).integers(0, 255, (1500, 1500, 3), np.uint8)).resize((2400, 2400))
+    b = io.BytesIO()
+    noisy.save(b, "PNG")
+    engine.add_asset("big", b.getvalue())
+    put = {"type": "image", "id": "i", "src": "big", "cx": 700, "cy": 100, "w": 100, "h": 100, "angle": 0}
+    plan = json.dumps([page("e", 0, edits=[put]), page("a", 0)])
+    full, small = engine.build(plan), engine.build(plan, "small")
+    assert len(small) < len(full) / 10
+    assert "Viloyat 12 HETK" in pypdf.PdfReader(io.BytesIO(small)).pages[0].extract_text()
+    a, c = pixels(full), pixels(small)
+    assert np.abs(a[300:] - c[300:]).max() < 12

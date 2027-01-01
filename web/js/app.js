@@ -1,9 +1,10 @@
 // Kirish nuqtasi: fayl ochish, sahifalar oynasi va oynalar orasida o'tish.
-import { $, button, call, canRedo, canUndo, commit, el, engineState, icon, notify, onChange, redo, state, toast, uid, undo } from "./core.js";
-import { askPassword, exportDialog, pickFile } from "./dialogs.js";
+import { $, blankPage, button, call, canRedo, canUndo, commit, el, engineState, icon, notify, onChange, redo, state, toast, uid, undo } from "./core.js";
+import { askPassword, exportDialog, pickFile, scanDialog } from "./dialogs.js";
 import * as editor from "./editor.js";
 import * as excel from "./excel.js";
 import { thumb } from "./paper.js";
+import * as store from "./store.js";
 
 const ACCEPT = ".pdf,application/pdf,image/png,image/jpeg,image/webp,image/bmp,image/tiff";
 let anchor = 0, dragged = null, cards = new Map(), opening = 0;
@@ -25,6 +26,7 @@ async function addFiles(files, at = state.pages.length) {
         const pass = await askPassword(file.name, again);
         if (pass == null) break;
         res = JSON.parse(await call("open_pdf", [doc, data, pass]));
+        if (res.pages) state.locked.add(doc);
       }
       if (res.pages) fresh.push(...res.pages.map((p, i) => ({ id: uid(), doc, page: i, ...p, crop: null, edits: [], from: file.name })));
       else if (res.error !== "password") toast(`“${file.name}” ochilmadi: fayl buzilgan yoki PDF emas`, true);
@@ -47,9 +49,8 @@ const choose = async () => {
 };
 
 async function addBlank() {
-  const near = state.pages[state.pages.length - 1], doc = uid();
-  const res = JSON.parse(await call("open_blank", [doc, near?.w ?? 595, near?.h ?? 842]));
-  commit([...state.pages, { id: uid(), doc, page: 0, ...res.pages[0], rot: near?.rot ?? 0, crop: null, edits: [] }]);
+  const fresh = await blankPage(state.pages.at(-1));
+  commit([...state.pages, fresh]);
 }
 
 // ------------------------------------------------------------ sahifalar oynasi
@@ -223,7 +224,7 @@ addEventListener("paste", (e) => {
   else editor.paste();
 });
 
-addEventListener("beforeunload", (e) => state.dirty && e.preventDefault());
+addEventListener("beforeunload", (e) => state.dirty && !store.isSafe() && e.preventDefault());
 
 function selectAll(on) {
   state.selected = new Set(on ? state.pages.map((p) => p.id) : []);
@@ -238,9 +239,9 @@ all.id = "all";
 $("#pageTools").append(
   button("Fayl qo'shish", "plus", choose), button("Bo'sh sahifa", "file-plus-2", addBlank), el("i", { class: "sep" }), all,
   need(button("Chapga burish", "rotate-ccw", () => rotate(-90), { iconOnly: true })), need(button("O'ngga burish", "rotate-cw", () => rotate(90), { iconOnly: true })),
-  need(button("Nusxalash", "copy", duplicate)), need(button("Ajratib olish", "scissors", () => exportDialog("range"))), need(button("O'chirish", "trash-2", removePages, { class: "btn danger" })),
+  need(button("Nusxalash", "copy", duplicate)), need(button("Ajratib olish", "scissors", () => exportDialog("range"))), button("Skanerni yaxshilash", "scan-text", scanDialog), need(button("O'chirish", "trash-2", removePages, { class: "btn danger" })),
   el("span", { id: "count", role: "status" }));
-for (const [id, name, ic] of [["pages", "Sahifalar", "files"], ["edit", "Taxrirlash", "pencil"], ["excel", "Excel", "table-2"]]) {
+for (const [id, name, ic] of [["pages", "Sahifalar", "files"], ["edit", "Taxrirlash", "pencil"], ["excel", "Excel va Word", "table-2"]]) {
   $("#views").append(el("button", { type: "button", data: { view: id }, onclick: () => show(id) }, icon(ic), el("span", {}, name)));
 }
 const back = button("Bekor qilish (Ctrl+Z)", "undo-2", undo, { iconOnly: true, class: "btn quiet" }), again = button("Qaytarish (Ctrl+Y)", "redo-2", redo, { iconOnly: true, class: "btn quiet" });
@@ -254,3 +255,29 @@ excel.init();
 onChange(render);
 engineState.listeners.add(render);
 render();
+
+// ------------------------------------------------------------ tugallanmagan ishlar
+
+const when = (t) => new Date(t).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+async function offerWork() {
+  const list = await store.unfinished();
+  $("#recent").hidden = !list.length;
+  $("#recent").replaceChildren(el("h2", {}, "Tugallanmagan ish"), ...list.map((w) => el("div", { class: "work" },
+    el("span", {}, el("b", {}, w.name), el("small", {}, `${w.pages.length} ta sahifa, ${when(w.time)}`)),
+    button("Davom ettirish", "undo-2", async () => {
+      opening++;
+      render();
+      try {
+        await store.restore(w, askPassword);
+      } catch (e) {
+        console.error(e);
+        toast("Bu ishni tiklab bo'lmadi", true);
+      }
+      opening--;
+      render();
+    }, { class: "btn primary" }),
+    button("O'chirish", "trash-2", async () => { await store.drop(w.id); offerWork(); }, { iconOnly: true, class: "btn quiet" }))),
+  el("p", { class: "note" }, "Faqat shu kompyuterdagi brauzerda turadi, 7 kundan keyin o'zi o'chadi."));
+}
+offerWork();

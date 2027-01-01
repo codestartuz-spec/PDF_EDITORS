@@ -1,6 +1,6 @@
 # PDF Muharrir
 
-Brauzer ichida ishlaydigan PDF dastur: kesish, birlashtirish, taxrirlash, Excel'ga o'tkazish.
+Brauzer ichida ishlaydigan PDF dastur: kesish, birlashtirish, taxrirlash, skanerni tozalash, Excel va Word'ga o'tkazish.
 PDF fayllar serverga yuborilmaydi va hech qayerda saqlanmaydi.
 
 ## Ishga tushirish
@@ -15,10 +15,12 @@ Sayt http://localhost:8000 manzilida ochiladi. Python 3.9 yoki yangirog'i kifoya
 
 | Oyna | Nima qiladi |
 |---|---|
-| Sahifalar | fayllarni birlashtirish, sahifalarni surib tartiblash, burish, o'chirish, nusxalash, ajratib olish |
-| Taxrirlash | mavjud satrni o'zgartirish, surish va kattalashtirish, jadval yoki belgilangan qismni ko'chirish, matn, rasm (qirqib), imzo va muhr qo'yish, joyni butunlay o'chirish, belgilash, sahifa bo'lagini ko'chirish, chetini kesish |
-| Excel | jadvallarni topish, skanerni tanish (OCR), ekranda tuzatish, `.xlsx` yuklab olish |
-| Yuklab olish | bitta PDF, kerakli sahifalar, bo'laklar (ZIP), PNG, qidiriladigan PDF |
+| Sahifalar | fayllarni birlashtirish, sahifalarni surib tartiblash, burish, o'chirish, nusxalash, ajratib olish; skanerni to'g'rilash, fonini tozalash, matnini tanish |
+| Taxrirlash | mavjud satrni o'zgartirish, surish va kattalashtirish, jadval yoki belgilangan qismni ko'chirish, matn, rasm (qirqib), imzo va muhr qo'yish, joyni butunlay o'chirish, belgilash, belgilangan qismni boshqa sahifaga o'tkazish yoki rasm qilib saqlash, chetini kesish |
+| Excel va Word | jadval va matnni o'qish, skanerni tanish (OCR), ekranda tuzatish, `.xlsx` va `.docx` yuklab olish |
+| Yuklab olish | bitta PDF, kerakli sahifalar, bo'laklar (ZIP), PNG, qidiriladigan PDF, hajmini kichraytirish |
+
+Tugallanmagan ish brauzerning o'z xotirasida (IndexedDB) 7 kungacha turadi, keyin o'chadi. Serverga yuborilmaydi.
 
 ## Tuzilishi
 

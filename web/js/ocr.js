@@ -37,17 +37,18 @@ export async function recognize(png, langs, onProgress) {
   return words;
 }
 
-// Yuklab olish oldidan: matnsiz sahifalarga ko'rinmas matn qatlami tayyorlanadi
-export async function recognizePages(pages, langs, say) {
-  const info = JSON.parse(await call("prepare", [JSON.stringify(plan(pages))]));
-  const out = [...pages], scans = info.flatMap((p, i) => (p.scan ? [i] : []));
+// Matnsiz (skaner) sahifalarga ko'rinmas matn qatlami tayyorlanadi: qidirish va nusxa olish mumkin bo'ladi.
+// Chizilgan matni yoki tayyor qatlami bor sahifalar o'zgarmaydi.
+export async function recognizePages(pages, langs, say, stopped) {
+  const info = JSON.parse(await call("prepare", [JSON.stringify(plan(pages.map((p) => ({ ...p, crop: null, words: null }))))]));
+  const out = [...pages], scans = info.flatMap((p, i) => (p.scan && !p.hidden && !pages[i].words ? [i] : []));
   for (const [n, i] of scans.entries()) {
+    if (stopped?.()) break;
     const head = `Matn tanilmoqda: ${n + 1} / ${scans.length} sahifa`;
     say(head + "…");
     const words = await recognize(await call("page_png", [i, DPI]), langs, (p) => say(`${head}, ${Math.round(p * 100)}%`));
     const k = 72 / DPI;
-    out[i] = { ...pages[i], words: words.map((w) => ({ t: w.t, x0: w.x0 * k, y0: w.y0 * k, x1: w.x1 * k, y1: w.y1 * k })) };
+    out[i] = { ...pages[i], wrot: pages[i].rot, words: words.map((w) => ({ t: w.t, x0: w.x0 * k, y0: w.y0 * k, x1: w.x1 * k, y1: w.y1 * k })) };
   }
-  say("PDF yig'ilmoqda…");
   return out;
 }

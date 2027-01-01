@@ -1,6 +1,7 @@
 // Kichik oynalar: rasm qirqish, imzo chizish, parol, yuklab olish.
-import { $, button, call, download, el, plan, state, toast } from "./core.js";
+import { $, button, call, commit, download, el, plan, state, toast, uid } from "./core.js";
 import { recognizePages } from "./ocr.js";
+import { thumb } from "./paper.js";
 
 export function pickFile(accept, multiple = false) {
   return new Promise((resolve) => {
@@ -175,6 +176,78 @@ export const langs = new Set(["uzb", "rus"]);
 export const langChips = () => el("div", { class: "chips" }, LANGS.map(([id, name]) =>
   el("label", { class: "chip" }, el("input", { type: "checkbox", checked: langs.has(id), onchange: (e) => (e.target.checked ? langs.add(id) : langs.delete(id)) }), name)));
 
+const megabytes = (n) => (n < 1e5 ? Math.max(1, Math.round(n / 1e3)) + " KB" : (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace(".", ",") + " MB");
+
+// Qiyshiq va xira skanerlarni tuzatish; natija sahifaning o'rniga qo'yiladi (Ctrl+Z qaytaradi)
+export function scanDialog() {
+  const some = state.pages.filter((p) => state.selected.has(p.id)), target = some.length ? some : state.pages;
+  return dialog("Skanerni yaxshilash", (close, box) => {
+    const option = (title, note) => {
+      const input = el("input", { type: "checkbox", checked: true });
+      return [input, el("label", { class: "check" }, input, el("span", {}, el("b", {}, title), el("small", {}, note)))];
+    };
+    const [straight, a] = option("Qiyshiqligini to'g'rilash", "Satrlar tekis turadi");
+    const [white, b] = option("Fonini tozalash", "Qog'oz soyasi va sarg'ishligi oqaradi, muhr va imzo rangi qoladi");
+    const [read, c] = option("Matnini tanish", "PDF ichidan qidirish va matnni nusxalash mumkin bo'ladi");
+    const chips = langChips(), status = el("p", { class: "note", role: "status" });
+    read.addEventListener("change", () => (chips.hidden = !read.checked));
+    let stop = false;
+    box.addEventListener("close", () => (stop = true));
+    const go = button("Boshlash", "check", async () => {
+      if (!straight.checked && !white.checked && !read.checked) return void (status.textContent = "Kamida bittasini belgilang.");
+      if (read.checked && !langs.size) return void (status.textContent = "Kamida bitta tilni belgilang.");
+      go.disabled = true;
+      try {
+        status.textContent = "Sahifalar tekshirilmoqda…";
+        const info = JSON.parse(await call("prepare", [JSON.stringify(plan(target.map((p) => ({ ...p, edits: [], crop: null, words: null }))))]));
+        const scans = target.filter((p, i) => info[i].scan);
+        if (!scans.length) {
+          go.disabled = false;
+          return void (status.textContent = some.length ? "Tanlangan sahifalar skaner emas, ular o'z holicha yaxshi." : "Bu faylda skaner sahifa yo'q.");
+        }
+        let made = [];
+        for (const [n, p] of scans.entries()) {
+          if (stop) return;
+          if (!straight.checked && !white.checked) {
+            made.push(p);
+            continue;
+          }
+          status.textContent = `Tozalanmoqda: ${n + 1} / ${scans.length} sahifa…`;
+          const doc = uid();
+          await call("improve", [p.doc, p.page, doc, straight.checked, white.checked]);
+          made.push({ ...p, doc, page: 0, words: null });
+        }
+        if (read.checked && !stop) made = await recognizePages(made, [...langs], (t) => (status.textContent = t), () => stop);
+        if (stop) return;
+        const next = new Map(made.map((p) => [p.id, p]));
+        commit(state.pages.map((p) => next.get(p.id) ?? p));
+        close(true);
+        toast(`${scans.length} ta sahifa tayyor. Yoqmasa, Ctrl+Z bilan qaytaring.`);
+      } catch (e) {
+        console.error(e);
+        status.textContent = "Sahifalarni tuzatib bo'lmadi. Kamroq sahifa tanlab ko'ring.";
+        go.disabled = false;
+      }
+    }, { class: "btn primary" });
+    return [el("p", { class: "note" }, some.length ? `Tanlangan ${some.length} ta sahifa ichidagi skanerlar.` : "Fayldagi hamma skaner sahifalar. Oddiy sahifalarga tegilmaydi."),
+      a, b, c, chips, status, el("footer", {}, go)];
+  });
+}
+
+// Belgilangan qism qaysi sahifaga o'tishi: {to: sahifa id yoki "new", copy}
+export function choosePage(canMove = true) {
+  return dialog("Qaysi sahifaga o'tkazilsin?", (close) => {
+    const copy = el("input", { type: "checkbox", checked: !canMove });
+    const tile = (label, inner, to) => el("button", { type: "button", class: "mini", "aria-label": label, onclick: () => close({ to, copy: copy.checked }) }, inner, el("span", { class: "num" }, label));
+    return [
+      canMove && el("label", { class: "check" }, copy, el("span", {}, el("b", {}, "Nusxasi qo'yilsin"), el("small", {}, "Belgilansa, asl joyida ham qoladi"))),
+      el("div", { class: "choose" },
+        state.pages.map((p, i) => i !== state.current && tile(`${i + 1}-sahifa`, thumb(p, 96), p.id)),
+        tile("Yangi sahifa", el("div", { class: "sheet fresh" }, "+"), "new")),
+    ].filter(Boolean);
+  }, "wide");
+}
+
 export function exportDialog(mode = "all") {
   return dialog("Yuklab olish", (close, box) => {
     const count = state.pages.length;
@@ -187,6 +260,7 @@ export function exportDialog(mode = "all") {
     const option = (id, title, note, extra) => el("label", { class: "option" },
       el("input", { type: "radio", name: "mode", value: id, checked: id === mode }), el("span", {}, el("b", {}, title), el("small", {}, note)), extra);
     const chips = el("div", { hidden: true }, langChips());
+    const level = el("select", {}, el("option", { value: "" }, "Asl sifatida"), el("option", { value: "good" }, "Kichikroq, sifati yaxshi"), el("option", { value: "small" }, "Eng kichik, rasmlar xiraroq"));
     ocr.addEventListener("change", () => (chips.hidden = !ocr.checked));
     const pick = (input, id) => input.addEventListener("focus", () => ($(`input[value=${id}]`, box).checked = true));
     pick(range, "range");
@@ -204,6 +278,8 @@ export function exportDialog(mode = "all") {
       status.textContent = "Tayyorlanmoqda…";
       try {
         if (ocr.checked && kind !== "png") pages = await recognizePages(pages, [...langs], (t) => (status.textContent = t));
+        status.textContent = level.value ? "PDF yig'ilmoqda va kichraytirilmoqda…" : "Tayyorlanmoqda…";
+        let size = 0;
         if (kind === "png") {
           const names = pages.map((p) => `${file}-${state.pages.indexOf(p) + 1}.png`);
           const data = await call("build_images", [JSON.stringify(plan(pages)), JSON.stringify(names)]);
@@ -214,13 +290,17 @@ export function exportDialog(mode = "all") {
             parts.push(plan(pages.slice(i, i + n)));
             names.push(`${file}-${i + 1}${n > 1 && i + 1 < pages.length ? "-" + Math.min(i + n, pages.length) : ""}.pdf`);
           }
-          download(await call("build_many", [JSON.stringify(parts), JSON.stringify(names)]), file + "-bo'laklar.zip", "application/zip");
+          const data = await call("build_many", [JSON.stringify(parts), JSON.stringify(names), level.value]);
+          size = data.length;
+          download(data, file + "-bo'laklar.zip", "application/zip");
         } else {
-          download(await call("build", [JSON.stringify(plan(pages))]), file + ".pdf", "application/pdf");
+          const data = await call("build", [JSON.stringify(plan(pages)), level.value]);
+          size = data.length;
+          download(data, file + ".pdf", "application/pdf");
           if (kind === "all") state.dirty = false;
         }
         close(true);
-        toast("Fayl tayyor, “Yuklanmalar” papkasiga saqlandi.");
+        toast(`Fayl tayyor${size ? ` (${megabytes(size)})` : ""}, “Yuklanmalar” papkasiga saqlandi.`);
       } catch (e) {
         console.error(e);
         status.textContent = "Fayl tayyorlanmadi. Sahifalarni kamaytirib qayta urinib ko'ring.";
@@ -235,6 +315,7 @@ export function exportDialog(mode = "all") {
         option("range", "Kerakli sahifalar", "Bitta PDF bo'ladi", range),
         option("split", "Bo'laklarga ajratish", "Har bir faylda nechta sahifa", every),
         option("png", "PNG rasmlar", chosen.length ? `Tanlangan ${chosen.length} ta sahifa` : "Hamma sahifalar")),
+      el("label", { class: "field" }, "PDF hajmi", level),
       el("label", { class: "check" }, ocr, el("span", {}, el("b", {}, "Skanerdagi matnni tanish (OCR)"), el("small", {}, "PDF ichidan qidirish va nusxa olish mumkin bo'ladi"))),
       chips, status, el("footer", {}, save),
     ];

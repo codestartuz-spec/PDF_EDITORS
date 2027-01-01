@@ -11,7 +11,8 @@ import numpy as np
 TOL = 3.5  # chiziqlar shu masofada bo'lsa, tutashgan hisoblanadi
 
 
-def extract(words, gray, zoom, scan=False):
+def ruled(words, gray, zoom, scan=False):
+    """Chizilgan jadvallar va ularga kirmagan so'zlar."""
     pixels = np.array(gray, np.uint8)
     if not scan:
         _wipe(pixels, words, zoom)
@@ -20,11 +21,20 @@ def extract(words, gray, zoom, scan=False):
     hs = rules(pixels, zoom, levels)
     vs = rules(pixels.T, zoom, levels)
     blocks, rest = [], list(words)
-    for grid in grids(hs, vs):
+    for grid in grids(hs, vs, scan):
         block, rest = fill(grid, rest)
         if block:
             blocks.append(block)
-    blocks += loose(rest, blocks)
+    return blocks, rest
+
+
+def extract(words, gray, zoom, scan=False):
+    return simple(*ruled(words, gray, zoom, scan))
+
+
+def simple(blocks, rest):
+    """Ekranda ko'rsatiladigan va Excel'ga yoziladigan ko'rinish."""
+    blocks = blocks + loose(rest, blocks)
     blocks.sort(key=lambda b: (b["y"], b["x"]))
     return [{"kind": b["kind"], "rows": b["rows"]} for b in blocks]
 
@@ -66,6 +76,9 @@ def rules(pixels, zoom, levels=(120, 225)):
         closed[:, 1:-1] |= mask[:, :-2] & mask[:, 2:]
         if zoom > 1.9:
             closed[:, 2:-1] |= mask[:, :-3] & mask[:, 3:]
+        if levels[1] > 200:
+            # punktir chiziq: 3 nuqtagacha oraliqlar yopiladi (so'zlar allaqachon o'chirilgan)
+            closed = ~_opening(~mask, int(3.2 * zoom) + 1)
         runs = _opening(closed, length)
         solid = _opening(runs.T, thick).T
         found |= _opening(runs & ~solid, length)
@@ -104,7 +117,18 @@ def _cluster(values):
     return [sum(c) / len(c) for c in out]
 
 
-def grids(hs, vs):
+def _stops(lines):
+    """Chiziqlar o'rni: yonma-yon turganlaridan eng uzuni hisobga olinadi."""
+    out = []
+    for s in sorted(lines):
+        if out and s[0] - out[-1][-1][0] <= TOL:
+            out[-1].append(s)
+        else:
+            out.append([s])
+    return [max(c, key=lambda s: s[2] - s[1])[0] for c in out]
+
+
+def grids(hs, vs, scan=True):
     """Kesishgan chiziqlar guruhlari -> {xs, ys, h, v}."""
     parent = list(range(len(hs) + len(vs)))
 
@@ -128,8 +152,8 @@ def grids(hs, vs):
         if len(h) < 2 or len(v) < 2:
             continue
         # harf yoki tagiga chizilgan so'zni katak chegarasidan ajratish
-        v = _spanning(v, _cluster([s[0] for s in h]))
-        h = _spanning(h, _cluster([s[0] for s in v]))
+        v = _spanning(v, _stops(h), scan)
+        h = _spanning(h, _stops(v), scan)
         if len(h) < 2 or len(v) < 2:
             continue
         xs, ys = _cluster([s[0] for s in v]), _cluster([s[0] for s in h])
@@ -143,12 +167,25 @@ def grids(hs, vs):
             v = v + [(x1, ys[0], ys[-1])]
         if len(xs) > 1 and len(ys) > 1 and (len(xs) - 1) * (len(ys) - 1) > 1:
             out.append({"xs": xs, "ys": ys, "h": h, "v": v})
+    # katak ichidagi bo'yalgan ustuncha (Excel diagrammasi) alohida jadval emas
+    def bar(g):
+        return len(g["ys"]) == 2 and any(
+            a - TOL <= g["xs"][0] and g["xs"][-1] <= b + TOL and c - TOL <= g["ys"][0] and g["ys"][-1] <= d + TOL
+            for o in out if o is not g for a, b in zip(o["xs"], o["xs"][1:]) for c, d in zip(o["ys"], o["ys"][1:]))
+
+    out = [g for g in out if not bar(g)]
     return sorted(out, key=lambda g: (g["xs"][-1] - g["xs"][0]) * (g["ys"][-1] - g["ys"][0]))
 
 
-def _spanning(lines, stops):
-    """Kamida bitta katakning butun tomonini qoplaydigan chiziqlar."""
-    return [s for s in lines if any(min(s[2], b) - max(s[1], a) > .8 * (b - a) for a, b in zip(stops, stops[1:]))
+def _spanning(lines, stops, scan):
+    """Kamida bitta katakning butun tomonini qoplaydigan chiziqlar.
+
+    Ikki uchi ham katak chetiga yetmagan chiziq - katak ichidagi ustuncha qirrasi, chegara emas.
+    """
+    def side(s, a, b):
+        return min(s[2], b) - max(s[1], a) > .8 * (b - a) and (scan or s[1] - a < 1.2 or b - s[2] < 1.2)
+
+    return [s for s in lines if any(side(s, a, b) for a, b in zip(stops, stops[1:]))
             or (stops and (s[2] > stops[-1] + 12 or s[1] < stops[0] - 12))]
 
 
@@ -158,6 +195,11 @@ def _covers(lines, at, mid):
 
 def join(words):
     """Katak ichidagi so'zlarni o'qish tartibida birlashtiradi."""
+    turned = sum(w.get("angle") in (90, 270) for w in words)
+    if turned * 2 > len(words):     # tik yozuv: yotiq holatga keltirib o'qiladi
+        up = sum(w.get("angle") == 270 for w in words) * 2 > turned
+        words = [{**w, "x0": -w["y1"], "x1": -w["y0"], "y0": w["x0"], "y1": w["x1"]} if up else
+                 {**w, "x0": w["y0"], "x1": w["y1"], "y0": -w["x1"], "y1": -w["x0"]} for w in words]
     rows = []
     for w in sorted(words, key=lambda w: (w["y0"] + w["y1"]) / 2):
         mid = (w["y0"] + w["y1"]) / 2
@@ -181,6 +223,9 @@ def cell(words, rs=1, cs=1):
     conf = [w["c"] for w in words if "c" in w]
     if conf:
         out["c"] = round(min(conf))
+    ids = [w["id"] for w in words if "id" in w]
+    if ids:
+        out["w"] = ids
     return out
 
 
@@ -225,18 +270,21 @@ def fill(grid, words):
         else:
             for k in g:
                 start[k] = (1, 1, [k])
-    rows = []
+    rows, spans = [], []
     for r in range(nr):
         row = []
         for c in range(nc):
             if (r, c) in start:
                 rs, cs, g = start[r, c]
-                row.append(cell([w for k in g for w in inside.get(k, [])], rs, cs))
+                own = [w for k in g for w in inside.get(k, [])]
+                row.append(cell(own, rs, cs))
+                spans.append({"r": r, "c": c, "rs": rs, "cs": cs, "words": own})
         rows.append(row)
     # butunlay bo'sh va birlashmagan qatorlar (qo'sh chiziqlar orasi) tashlanadi
     if all("rs" not in c for row in rows for c in row):
         rows = [row for row in rows if any(c["t"] for c in row)]
-    return {"kind": "table", "x": xs[0], "y": ys[0], "y1": ys[-1], "rows": rows}, rest
+    return {"kind": "table", "x": xs[0], "y": ys[0], "y1": ys[-1], "rows": rows,
+            "xs": xs, "ys": ys, "spans": spans}, rest
 
 
 # ---------------------------------------------------------------- chiziqsiz jadvallar

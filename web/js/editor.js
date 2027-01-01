@@ -1,18 +1,18 @@
 // Taxrirlash oynasi: bitta sahifa, asboblar va tanlangan narsaning sozlamalari.
-import { $, FAMILIES, addAsset, around, assets, button, call, commit, cssFont, el, icon, measure, notify, state, toLocal, toast, uid, updatePage } from "./core.js";
-import { cropImage, pickFile, signature } from "./dialogs.js";
+import { $, FAMILIES, addAsset, adopt, around, assets, blankPage, button, call, commit, cssFont, download, el, icon, measure, notify, state, toLocal, toView, toast, uid, updatePage } from "./core.js";
+import { choosePage, cropImage, pickFile, signature } from "./dialogs.js";
 import { overlays, paint, place, thumb } from "./paper.js";
 
 const TOOLS = [
   ["select", "Tanlash", "mouse-pointer-2", "Qo'shilgan narsani bosib tanlang, suring yoki burchagidan o'lchamini o'zgartiring."],
   ["retext", "Matnni o'zgartirish", "text-cursor-input", "Satrni bosib yozing, ushlab suring, burchagidan tortib kattalashtiring. Enter saqlaydi, Esc bekor qiladi."],
-  ["move", "Surish", "move", "Jadval yoki abzasni bosing, u butunligicha belgilanadi. Boshqa qismni olish uchun atrofini chizing. Keyin suring yoki burchagidan torting."],
+  ["move", "Surish", "move", "Jadval yoki abzasni bosing yoki kerakli joyning atrofini chizing. Keyin suring, burchagidan torting yoki o'ngdagi tugma bilan boshqa sahifaga o'tkazing."],
   ["text", "Matn qo'shish", "type", "Yangi matn turadigan joyni bosing."],
   ["image", "Rasm", "image", ""],
   ["sign", "Imzo", "signature", ""],
   ["erase", "O'chirish", "eraser", "O'chiriladigan joyni belgilang. Ostidagi matn fayldan butunlay olib tashlanadi."],
   ["highlight", "Belgilash", "highlighter", "Ajratib ko'rsatiladigan joyni belgilang."],
-  ["snip", "Qirqib olish", "scissors", "Sahifaning bir bo'lagini belgilang: u rasm bo'lib ko'chiriladi va istalgan sahifaga Ctrl+V bilan qo'yiladi."],
+  ["snip", "Rasm qilib olish", "scissors", "Sahifaning bir bo'lagini belgilang, keyin o'ngdan tanlang: rasm fayl qilib saqlash, nusxalash yoki boshqa sahifaga qo'yish."],
   ["crop", "Chetini kesish", "crop", "Sahifaning qoladigan qismini belgilang."],
 ];
 const ui = { tool: "select", item: null, line: null, block: null, zoom: 0, erase: "#ffffff", mark: "#ffe45c", style: { family: "sans", size: 14, bold: false, italic: false, color: "#000000" } };
@@ -255,6 +255,10 @@ function pointerDown(ev) {
 
   if (ui.tool === "retext") return lineDown(ev, start, grabbed, grip, onLine);
   if (ui.tool === "move") return blockDown(ev, start, grabbed, onFrame);
+  if (ui.tool === "snip" && ui.block) {
+    ui.block = null;
+    render();
+  }
 
   if (ui.tool === "text") {
     if (wasTyping) return;
@@ -360,6 +364,7 @@ const block = () => (item()?.type === "move" ? item() : ui.block);
 const boxOf = (e) => [e.x, e.y, e.w, e.h];
 
 function saveBlock(next) {
+  if (next.scan) return liftScan(next);
   if (ui.block) {
     ui.block = null;
     addItem({ ...next, type: "move" });
@@ -408,34 +413,148 @@ async function pickBlock(rect) {
       else ui.block = { ...got, x: got.box[0], y: got.box[1], w: got.box[2], h: got.box[3] };
       return render();
     }
-    if (got.image && rect[2]) return await liftScan(p, rect);
+    if (got.image && rect[2]) {
+      const [x, y, w, h] = rect;
+      ui.block = { scan: true, objs: [], box: rect, x, y, w, h };
+      return render();
+    }
     toast(got.image ? "Bu skaner. Kerakli joyning atrofini chizib belgilang." : "Bu joyda suriladigan narsa yo'q");
   } catch {
     toast("Bu qismni belgilab bo'lmadi", true);
   }
 }
 
-// Skanerda alohida matn yoki chiziq yo'q: bo'lak rasm qilib ko'tariladi, o'rni qog'oz rangiga bo'yaladi
-async function liftScan(p, [x, y, w, h]) {
-  const png = await call("snip", [p.doc, p.page, JSON.stringify(p.edits), x, y, w, h]);
-  const blob = new Blob([png], { type: "image/png" });
-  const bitmap = await createImageBitmap(blob), g = el("canvas", { width: bitmap.width, height: bitmap.height }).getContext("2d");
+// Qog'oz rangi: bo'lak chetidagi nuqtalarning o'rtachasi
+async function paperColor(blob) {
+  const bitmap = await createImageBitmap(blob), W = bitmap.width, H = bitmap.height, g = el("canvas", { width: W, height: H }).getContext("2d");
   g.drawImage(bitmap, 0, 0);
-  const d = g.getImageData(0, 0, bitmap.width, bitmap.height).data, W = bitmap.width, H = bitmap.height, edge = [[], [], []];
+  const d = g.getImageData(0, 0, W, H).data, edge = [[], [], []];
   for (let i = 0; i < W * H; i++) {
     const cx = i % W, cy = (i / W) | 0;
     if (cx && cy && cx < W - 1 && cy < H - 1) continue;
     for (let c = 0; c < 3; c++) edge[c].push(d[i * 4 + c]);
   }
-  const color = "#" + edge.map((v) => v.sort((a, b) => a - b)[v.length >> 1].toString(16).padStart(2, "0")).join("");
-  const src = await addAsset(blob);
-  if (page() !== p) return;
-  const image = { type: "image", id: uid(), src, cx: x + w / 2, cy: y + h / 2, w, h, angle: 0 };
-  ui.tool = "select";
-  ui.item = image.id;
-  setEdits([...p.edits, { type: "erase", id: uid(), x, y, w, h, color }, image]);
-  toast("Bo'lak belgilandi, endi uni suring");
+  return "#" + edge.map((v) => v.sort((a, b) => a - b)[v.length >> 1].toString(16).padStart(2, "0")).join("");
 }
+
+const snapshot = async (p, box, kind, everything, rot = 0) =>
+  new Blob([await call("snip", [p.doc, p.page, JSON.stringify(p.edits), ...box, kind, rot, everything])], { type: "image/" + kind.toLowerCase() });
+
+// Belgilangan qismdan alohida narsa yasaydi. hide(edits) - o'sha qismni asl joyidan olib tashlaydigan tahrirlar.
+// Oddiy PDF'da matn matnligicha, chiziq chiziqligicha qoladi; skanerda esa rasm bo'lagi bo'ladi.
+async function detach(p, b) {
+  const box = boxOf(b), id = uid();
+  if (b.scan || b.shot) {
+    const blob = await snapshot(p, box, "JPEG", !!b.shot), [x, y, w, h] = box;
+    const src = await addAsset(blob), color = b.scan ? await paperColor(blob) : null;
+    return {
+      piece: { type: "image", id, src, cx: x + w / 2, cy: y + h / 2, w, h, angle: 0 },
+      hide: (edits) => [...edits, { type: "erase", id: uid(), x, y, w, h, color }],
+    };
+  }
+  const src = uid();
+  const [png, x, y, w, h] = await call("lift", [p.doc, p.page, JSON.stringify(p.edits), JSON.stringify(b.objs), ...box, src]);
+  await adopt(src, new Blob([png], { type: "image/png" }));
+  return {
+    piece: { type: "image", piece: true, id, src, cx: x + w / 2, cy: y + h / 2, w, h, angle: 0 },
+    hide: (edits) => (b.id ? edits.map((e) => (e.id === b.id ? { ...e, gone: true } : e)) : [...edits, { ...b, type: "move", id: uid(), gone: true }]),
+  };
+}
+
+// Skaner bo'lagini shu sahifaning o'zida suradi yoki kattalashtiradi
+async function liftScan(next) {
+  const p = page(), from = { ...next, x: next.box[0], y: next.box[1], w: next.box[2], h: next.box[3] };
+  try {
+    const { piece, hide } = await detach(p, from);
+    if (page() !== p) return;
+    ui.tool = "select";
+    ui.block = null;
+    ui.item = piece.id;
+    setEdits([...hide(p.edits), { ...piece, cx: next.x + next.w / 2, cy: next.y + next.h / 2, w: next.w, h: next.h }]);
+  } catch {
+    toast("Bu qismni surib bo'lmadi", true);
+    render();
+  }
+}
+
+// ------------------------------------------------------------ boshqa sahifaga o'tkazish va rasm qilib olish
+
+const middle = (e) => ("cx" in e ? [e.cx, e.cy] : [e.x + e.w / 2, e.y + e.h / 2]);
+const movedTo = (e, cx, cy) => ("cx" in e ? { ...e, cx, cy } : { ...e, x: cx - e.w / 2, y: cy - e.h / 2 });
+
+// Narsalarni boshqa sahifaga ko'rinib turgan joyi va yo'nalishi bilan o'tkazadi, sig'masa kichraytiradi
+function carry(list, from, to) {
+  const turn = from.rot - to.rot, [ax, ay, aw, ah] = to.crop ?? [0, 0, to.w, to.h], main = list[0];
+  const side = Math.abs(turn) % 180 === 90, [mw, mh] = side ? [main.h, main.w] : [main.w, main.h];
+  const k = Math.min(1, (aw * 0.98) / mw, (ah * 0.98) / mh), [ox, oy] = middle(main);
+  const seen = toLocal(...toView(ox, oy, from.rot, from.w, from.h), to.rot, to.w, to.h);
+  const hold = (v, a, size, half) => Math.max(a + half, Math.min(v, a + size - half));
+  const cx = hold(seen[0], ax, aw, (mw * k) / 2), cy = hold(seen[1], ay, ah, (mh * k) / 2);
+  return list.map((e) => {
+    const [ex, ey] = middle(e), [x, y] = around(cx, cy, (ex - ox) * k, (ey - oy) * k, turn);
+    const size = side && !("cx" in e) ? { w: e.h * k, h: e.w * k } : { w: e.w * k, h: e.h * k };
+    return movedTo({ ...e, ...size, id: uid(), ...("cx" in e ? { angle: e.angle + turn } : {}), ...(e.type === "text" ? { size: e.size * k } : {}) }, x, y);
+  });
+}
+
+const added = (e) => ["text", "image", "highlight"].includes(e.type);
+
+// Belgilangan qism va uning ustiga qo'yilgan narsalar (imzo, yangi matn)
+async function gather(p, b) {
+  if (added(b)) return { list: [b], rest: (edits) => edits.filter((e) => e.id !== b.id) };
+  const { piece, hide } = await detach(p, b), [x, y, w, h] = boxOf(b);
+  const over = b.shot ? [] : p.edits.filter((e) => {
+    const [cx, cy] = middle(e);
+    return added(e) && cx > x && cx < x + w && cy > y && cy < y + h;
+  });
+  return { list: [piece, ...over], rest: (edits) => hide(edits.filter((e) => !over.includes(e))) };
+}
+
+async function sendAway(b) {
+  const p = page(), choice = await choosePage(!b.shot);
+  if (!choice || page() !== p) return;
+  try {
+    const { list, rest } = await gather(p, b);
+    const to = choice.to === "new" ? await blankPage(p) : state.pages.find((q) => q.id === choice.to);
+    if (page() !== p || !to) return;
+    const put = carry(list, p, to);
+    let pages = state.pages.map((q) => (q.id === p.id && !choice.copy ? { ...q, edits: rest(q.edits) } : q));
+    if (choice.to === "new") pages.splice(state.current + 1, 0, to);
+    pages = pages.map((q) => (q.id === to.id ? { ...q, edits: [...q.edits, ...put] } : q));
+    const at = pages.findIndex((q) => q.id === to.id);
+    Object.assign(ui, { tool: "select", item: put[0].id, block: null, line: null });
+    shown = [];
+    state.current = at;
+    commit(pages);
+    $("#rail .on")?.scrollIntoView({ block: "nearest" });
+    toast(`${at + 1}-sahifaga ${choice.copy ? "nusxasi qo'yildi" : "ko'chirildi"}. Endi joyini moslang.`);
+  } catch (e) {
+    console.error(e);
+    toast("Bu qismni o'tkazib bo'lmadi", true);
+  }
+}
+
+async function savePicture(b, kind) {
+  const p = page();
+  try {
+    const blob = await snapshot(p, boxOf(b), kind === "COPY" ? "PNG" : kind, true, p.rot);
+    if (kind === "COPY") {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      return toast("Rasm nusxalandi. Word, Telegram yoki boshqa dasturda Ctrl+V bosing.");
+    }
+    download(blob, `${state.name}-${state.current + 1}-sahifa.${kind === "PNG" ? "png" : "jpg"}`, blob.type);
+    toast("Rasm “Yuklanmalar” papkasiga saqlandi.");
+  } catch (e) {
+    console.error(e);
+    toast(kind === "COPY" ? "Brauzer nusxalashga ruxsat bermadi. PNG qilib saqlang." : "Rasmni saqlab bo'lmadi", true);
+  }
+}
+
+const pictureButtons = (b) => [
+  el("h2", {}, "Rasm qilib olish"),
+  el("div", { class: "row" }, button("PNG", "download", () => savePicture(b, "PNG")), button("JPG", "download", () => savePicture(b, "JPEG"))),
+  button("Rasmni nusxalash", "copy", () => savePicture(b, "COPY")),
+];
 
 function stretch(e, sx, sy, dx, dy, block) {
   if (block && sx && sy) {
@@ -454,23 +573,14 @@ function stretch(e, sx, sy, dx, dy, block) {
   return { ...e, w, h, cx, cy, ...(e.type === "text" ? { size: e.size * k } : {}) };
 }
 
-async function finishRect([x, y, w, h]) {
+function finishRect([x, y, w, h]) {
   const p = page();
   if (ui.tool === "erase") addItem({ type: "erase", x, y, w, h, color: ui.erase });
   else if (ui.tool === "highlight") addItem({ type: "highlight", x, y, w, h, color: ui.mark });
   else if (ui.tool === "crop") updatePage(p.id, { crop: [x, y, w, h] });
   else {
-    try {
-      const png = await call("snip", [p.doc, p.page, JSON.stringify(p.edits), x, y, w, h]);
-      const src = await addAsset(new Blob([png], { type: "image/png" }));
-      const turned = { type: "image", src, cx: x + w / 2 + 12, cy: y + h / 2 + 12, w, h, angle: 0 };
-      clipboard = turned;
-      ui.tool = "select";
-      if (page()?.id === p.id) addItem({ ...turned });
-      toast("Bo'lak ko'chirildi. Boshqa sahifada Ctrl+V bosing.");
-    } catch {
-      toast("Bo'lakni ko'chirib bo'lmadi", true);
-    }
+    ui.block = { shot: true, objs: [], box: [x, y, w, h], x, y, w, h };
+    render();
   }
 }
 
@@ -479,12 +589,12 @@ async function finishRect([x, y, w, h]) {
 function drawItems(p) {
   const layer = $("#stage .items");
   layer.replaceChildren(...overlays(p));
-  const e = ui.tool === "move" ? block() : p.edits.find((k) => k.id === ui.item);
-  if (e && e.type !== "retext" && (ui.tool === "select" || ui.tool === "move")) {
+  const e = ui.tool === "move" || ui.tool === "snip" ? block() : p.edits.find((k) => k.id === ui.item);
+  if (e && e.type !== "retext" && ["select", "move", "snip"].includes(ui.tool)) {
     const free = "cx" in e;
     const box = free ? [e.cx - e.w / 2, e.cy - e.h / 2, e.w, e.h] : [e.x, e.y, e.w, e.h];
     const frame = el("div", { class: "frame", style: { left: box[0] + "px", top: box[1] + "px", width: box[2] + "px", height: box[3] + "px", transform: `rotate(${e.angle ?? 0}deg)` } });
-    frame.append(...handles(p.rot % 180 === 90, ui.tool === "move"));
+    if (!e.shot) frame.append(...handles(p.rot % 180 === 90, ui.tool === "move" && !e.scan));
     layer.append(frame);
   }
 }
@@ -596,24 +706,29 @@ function drawPanel() {
     parts.push(...styleFields({ ...cur, size: shape(p, line).size }, restyle),
       edit && button("Asl holiga qaytarish", "undo-2", () => { closeInput(false); setEdits(page().edits.filter((k) => k.id !== edit.id)); }),
       button("O'chirib tashlash", "trash-2", () => { closeInput(false); changeLine(line, { text: "" }); }, { class: "btn danger" }));
+  } else if (ui.tool === "snip" && ui.block) {
+    parts.push(...pictureButtons(ui.block), button("Boshqa sahifaga", "file-output", () => sendAway(ui.block)));
   } else if (ui.tool === "move" && block()) {
     const b = block();
     const k = (b.w / b.box[2] + b.h / b.box[3]) / 2;
     title("Belgilangan qism");
     parts.push(
+      button("Boshqa sahifaga", "file-output", () => sendAway(b), { class: "btn primary" }),
       el("label", { class: "field" }, "O'lchami, %", el("input", { type: "number", min: 10, max: 500, step: 5, value: Math.round(k * 100), onchange: (ev) => {
         const z = Math.max(0.1, Math.min(5, +ev.target.value / 100 || k));
         saveBlock({ ...b, w: b.box[2] * z, h: b.box[3] * z });
       } })),
       el("p", { class: "note" }, "Strelka tugmalari bilan aniq suring, Shift bilan tezroq."),
       !ui.block && button("Asl joyiga qaytarish", "undo-2", removeItem),
-      button("O'chirib tashlash", "trash-2", dropBlock, { class: "btn danger" }));
-  } else   if (e?.type === "text") {
+      button("O'chirib tashlash", "trash-2", dropBlock, { class: "btn danger" }),
+      ...pictureButtons(b));
+  } else if (e?.type === "text") {
     title("Matn");
-    parts.push(...styleFields(e, restyle), button("Matnni yozish", "pencil", () => editText(e)), remove);
+    parts.push(...styleFields(e, restyle), button("Matnni yozish", "pencil", () => editText(e)), button("Boshqa sahifaga", "file-output", () => sendAway(e)), remove);
   } else if (e?.type === "image") {
-    title("Rasm");
+    title(e.piece ? "Ko'chirilgan qism" : "Rasm");
     parts.push(
+      button("Boshqa sahifaga", "file-output", () => sendAway(e)),
       button("90° burish", "rotate-cw", () => patch(e.id, { angle: e.angle + 90 })),
       button("Qirqish", "crop", async () => {
         const blob = await cropImage(await (await fetch(assets.get(e.src).url)).blob());
@@ -621,7 +736,7 @@ function drawPanel() {
         const src = await addAsset(blob), a = assets.get(src), k = e.w / assets.get(e.src).w;
         patch(e.id, { src, w: a.w * k, h: a.h * k });
       }),
-      button("Nusxa olish", "copy", copyItem), remove);
+      button("Nusxa olish", "copy", () => copyItem()), remove);
   } else if (e) {
     title(e.type === "erase" ? "O'chirilgan joy" : "Belgilangan joy");
     parts.push(swatches(e.type === "erase" ? ERASE : MARK, e.color, (color) => patch(e.id, { color })), remove);
@@ -657,8 +772,13 @@ function drawPanel() {
 
 const turn = (by) => updatePage(page().id, (p) => ({ rot: (p.rot + by + 360) % 360 }));
 
-function dropBlock() {
+async function dropBlock() {
   const b = block();
+  if (b.scan) {
+    const p = page(), { hide } = await detach(p, b);
+    ui.block = null;
+    return page() === p && setEdits(hide(p.edits));
+  }
   if (ui.block) saveBlock({ ...b, gone: true });
   else patch(b.id, { gone: true });
   ui.item = null;
@@ -671,24 +791,26 @@ function removeItem() {
   setEdits(page().edits.filter((e) => e.id !== id));
 }
 
-function copyItem() {
-  const e = item();
-  if (e && e.type !== "retext" && e.type !== "move") {
-    clipboard = e;
-    toast("Nusxa olindi. Ctrl+V bilan qo'ying.");
+async function copyItem(cut) {
+  const p = page(), b = ui.tool === "move" || ui.tool === "snip" ? block() : item();
+  if (!b || !(b.objs || added(b)) || b.type === "retext") return;
+  const { list, rest } = await gather(p, b).catch(() => ({}));
+  if (!list || page() !== p) return void toast("Nusxa olib bo'lmadi", true);
+  clipboard = { list, from: p };
+  if (cut === true && !b.shot) {
+    ui.item = ui.block = null;
+    setEdits(rest(p.edits));
   }
+  toast(`${cut === true ? "Qirqib olindi" : "Nusxa olindi"}. Kerakli sahifada Ctrl+V bosing.`);
 }
 
 function pasteItem() {
   if (!clipboard) return false;
-  const e = { ...clipboard }, here = page().edits.some((k) => k.id === e.id), p = page();
-  if ("cx" in e) {
-    e.cx = Math.min(e.cx + (here ? 12 : 0), p.w);
-    e.cy = Math.min(e.cy + (here ? 12 : 0), p.h);
-  } else if (here) Object.assign(e, { x: e.x + 12, y: e.y + 12 });
-  ui.tool = "select";
-  addItem(e);
-  clipboard = item();
+  const p = page(), { list, from } = clipboard, here = from.id === p.id;
+  const put = here ? list.map((e) => ({ ...e, id: uid() })).map((e) => (p.edits.some((k) => String(middle(k)) === String(middle(e))) || from === p ? movedTo(e, middle(e)[0] + 12, middle(e)[1] + 12) : e)) : carry(list, from, p);
+  Object.assign(ui, { tool: "select", item: put[0].id, block: null, line: null });
+  clipboard = { list: put, from: p };
+  setEdits([...p.edits, ...put]);
   return true;
 }
 
@@ -740,7 +862,7 @@ export function init() {
 
 export function key(ev) {
   const ctrl = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase();
-  if (ctrl && ev.code === "KeyC" && item()) return copyItem(), true;
+  if (ctrl && (ev.code === "KeyC" || ev.code === "KeyX") && (item() || ui.block)) return copyItem(ev.code === "KeyX"), true;
   if (ctrl) return false; // Ctrl+V "paste" hodisasida ushlanadi
   if (k === "delete" || k === "backspace") {
     if (ui.tool === "move" && block()) return dropBlock(), true;
