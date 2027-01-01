@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>PDF Muharrir</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body data-view="start">
+  <header id="top">
+    <div class="brand"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M8 1v5M1 8h5M20 27v-5M27 20h-5" /><rect x="8" y="8" width="12" height="12" /></svg>PDF Muharrir</div>
+    <span id="name"></span>
+    <nav id="views" aria-label="Oynalar"></nav>
+    <div id="actions"></div>
+  </header>
+
+  <main id="start">
+    <div class="drop">
+      <i></i><i></i><i></i><i></i>
+      <h1>PDF faylni shu yerga tashlang</h1>
+      <p>Kesish, birlashtirish, matnini o'zgartirish, rasm va imzo qo'yish, Excel'ga o'tkazish.</p>
+      <button type="button" id="open" class="btn primary big">Fayl tanlash</button>
+      <div id="opening" role="status" hidden><span></span><progress max="1"></progress></div>
+      <p id="failed" role="alert" hidden>Dastur ishga tushmadi. Chrome, Edge yoki Firefox'ning yangi versiyasida ochib ko'ring.</p>
+    </div>
+    <p id="safe"><span>Fayllar serverga yuborilmaydi. Hamma ish shu kompyuterda, brauzer ichida bajariladi.</span></p>
+  </main>
+
+  <main id="organize">
+    <div id="pageTools" class="bar" role="toolbar" aria-label="Sahifa amallari"></div>
+    <div id="pages" role="listbox" aria-multiselectable="true" aria-label="Sahifalar"></div>
+  </main>
+
+  <main id="edit">
+    <nav id="rail" aria-label="Sahifalar"></nav>
+    <section>
+      <div id="tools" class="bar" role="toolbar" aria-label="Asboblar"></div>
+      <div id="stage"></div>
+      <div id="foot"><p id="hint"></p><div id="pager"></div></div>
+    </section>
+    <aside id="panel" aria-label="Sozlamalar"></aside>
+  </main>
+
+  <main id="excel">
+    <aside id="excelForm"></aside>
+    <section id="result"></section>
+  </main>
+
+  <div id="veil">Qo'shish uchun qo'yib yuboring</div>
+  <div id="toast" role="status"></div>
+</body>
+</html>
